@@ -1,3 +1,11 @@
+mode: download
+
+candles:
+  prefix: derived
+  overwrite: false
+  batch_size: 250000
+  allow_missing_days: false
+
 symbols:
   - BTCUSDT
 

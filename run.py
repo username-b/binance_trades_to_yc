@@ -25,6 +25,33 @@ def parse_date(value: str | dt.date) -> dt.date:
 def main() -> None:
     load_dotenv()
     config = load_config(parse_args().config)
+    mode = config.get("mode", "download")
+    if mode == "candles":
+        from candles import build_candles
+
+        storage = config["storage"]
+        options = config.get("candles", {})
+        source = YandexObjectStorageWriter(storage["bucket"], storage.get("prefix", "raw"))
+        destination = YandexObjectStorageWriter(
+            options.get("bucket", storage["bucket"]),
+            options.get("prefix", "derived"),
+            bool(options.get("overwrite", False)),
+            dataset="candles_1m",
+        )
+        start = parse_date(config["date_range"]["start"])
+        end = parse_date(config["date_range"]["end"])
+        batch_size = int(options.get("batch_size", 250_000))
+        if start > end or batch_size < 1:
+            raise ValueError("Check date_range and candles.batch_size")
+        for symbol in config["symbols"]:
+            build_candles(
+                source, destination, str(symbol).upper(), start, end,
+                batch_size=batch_size,
+                allow_missing_days=bool(options.get("allow_missing_days", False)),
+            )
+        return
+    if mode != "download":
+        raise ValueError("mode must be download or candles")
     download = config.get("download", {})
     storage = config["storage"]
     sharding = config.get("sharding", {})

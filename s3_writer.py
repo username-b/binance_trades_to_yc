@@ -7,10 +7,11 @@ from botocore.exceptions import ClientError
 
 
 class YandexObjectStorageWriter:
-    def __init__(self, bucket: str, prefix: str = "", overwrite: bool = False) -> None:
+    def __init__(self, bucket: str, prefix: str = "", overwrite: bool = False, *, dataset: str = "trades") -> None:
         self.bucket = bucket
         self.prefix = prefix.strip("/")
         self.overwrite = overwrite
+        self.dataset = dataset
         self.s3 = boto3.client(
             "s3",
             endpoint_url=os.environ.get("YC_ENDPOINT", "https://storage.yandexcloud.net"),
@@ -20,7 +21,7 @@ class YandexObjectStorageWriter:
         )
 
     def build_key(self, symbol: str, date: str) -> str:
-        parts = [self.prefix, "trades", f"symbol={symbol}", f"date={date}", "data.parquet"]
+        parts = [self.prefix, self.dataset, f"symbol={symbol}", f"date={date}", "data.parquet"]
         return "/".join(part for part in parts if part)
 
     def exists(self, key: str) -> bool:
@@ -47,5 +48,5 @@ class YandexObjectStorageWriter:
             Body=buffer.getvalue(),
             ContentType="application/vnd.apache.parquet",
         )
-        print(f"Uploaded {len(frame)} trades: s3://{self.bucket}/{key}")
+        print(f"Uploaded {len(frame)} rows: s3://{self.bucket}/{key}")
         return True

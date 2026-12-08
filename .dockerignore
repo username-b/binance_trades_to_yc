@@ -6,6 +6,7 @@
 !.env.example
 __pycache__/
 *.py[cod]
+*.parquet
 .pytest_cache/
 tests/
 README.md
