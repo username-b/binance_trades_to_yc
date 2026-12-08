@@ -1,3 +1,4 @@
+import csv
 import io
 import time
 import zipfile
@@ -5,6 +6,8 @@ from typing import Optional
 
 import pandas as pd
 import requests
+
+from normalizer import TradesNormalizer
 
 
 class BinanceTradesClient:
@@ -51,8 +54,28 @@ class BinanceTradesClient:
             csv_names = [name for name in archive.namelist() if name.lower().endswith(".csv")]
             if len(csv_names) != 1:
                 raise ValueError(f"Expected one CSV in archive, found {len(csv_names)}")
-            with archive.open(csv_names[0]) as stream:
-                return pd.read_csv(stream, low_memory=False).dropna(how="all")
+            name = csv_names[0]
+            columns = TradesNormalizer.BINANCE_COLUMNS
+            with archive.open(name) as stream:
+                first_line = next(
+                    (line for raw in stream if (line := raw.decode("utf-8-sig")).strip()),
+                    None,
+                )
+            if first_line is None:
+                return pd.DataFrame(columns=columns)
+
+            first_row = next(csv.reader([first_line]))
+            has_header = [field.strip().lower() for field in first_row] == columns
+            if not has_header and (
+                len(first_row) != len(columns) or not first_row[0].strip().isascii()
+                or not first_row[0].strip().isdecimal()
+            ):
+                raise ValueError(f"Unrecognized Binance trades CSV header or first row: {name}")
+
+            with archive.open(name) as stream:
+                return pd.read_csv(
+                    stream, header=0 if has_header else None, names=columns, low_memory=False
+                ).dropna(how="all")
 
     def load_day(self, symbol: str, date: str) -> Optional[pd.DataFrame]:
         content = self.download_zip(self.build_url(symbol, date))
