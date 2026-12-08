@@ -19,6 +19,7 @@ storage:
   overwrite: false
 
 download:
+  workers: 1
   base_root: https://data.binance.vision/data/futures/um/daily
   retries: 3
   timeout: [10, 60]

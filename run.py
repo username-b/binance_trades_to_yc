@@ -78,6 +78,7 @@ def main() -> None:
             end_date=parse_date(config["date_range"]["end"]),
             shard_id=int(sharding.get("shard_id", 0)),
             shard_total=int(sharding.get("shard_total", 1)),
+            workers=download.get("workers", 1),
         )
 
 
