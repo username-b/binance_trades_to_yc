@@ -81,7 +81,8 @@ def main() -> None:
     end = parse_date(config["date_range"]["end"])
     shard_id = int(sharding.get("shard_id", 0))
     shard_total = int(sharding.get("shard_total", 1))
-    report_path = args.quality_report or Path(f"quality-report-{uuid4().hex}.json")
+    report_id = uuid4().hex
+    report_path = args.quality_report or Path(f"quality-report-{report_id}.json")
     rows = []
     failures = []
     with report_path.open("x", encoding="utf-8") as report_file:
@@ -110,6 +111,17 @@ def main() -> None:
             }, report_file, ensure_ascii=False, indent=2)
             report_file.write("\n")
     print(f"Quality report: {report_path.resolve()} {summary}")
+    if download.get("upload_quality_report", True):
+        report_key = "/".join(filter(None, (
+            writer.prefix, "quality-reports", f"shard={shard_id}-of-{shard_total}",
+            f"{start}_{end}_{report_id}.json",
+        )))
+        with report_path.open("rb") as body:
+            writer.s3.put_object(
+                Bucket=writer.bucket, Key=report_key, Body=body,
+                ContentType="application/json",
+            )
+        print(f"Quality report uploaded: s3://{writer.bucket}/{report_key}")
     if failures:
         raise RuntimeError("\n".join(failures))
 
