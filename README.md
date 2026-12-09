@@ -1,13 +1,13 @@
-# Binance trades -> Yandex Object Storage
+# Binance Spot trades -> Yandex Object Storage
 
 Небольшой самостоятельный проект для загрузки **неагрегированных сделок**
-(`trades`, не `aggTrades`) из публичного архива Binance Futures в
+(`trades`, не `aggTrades`) из публичного архива Binance Spot в
 Yandex Object Storage.
 
 Данные сохраняются по одной parquet-партиции на день:
 
 ```text
-raw/trades/symbol=ADAUSDT/date=2026-01-01/data.parquet
+raw/spot/trades/symbol=ADAUSDT/date=2026-01-01/data.parquet
 ```
 
 ## Запуск
@@ -107,6 +107,9 @@ docker logs -f binance-trades-to-yc
 код выхода. Отсутствующий в архиве день (`404`) считается отсутствием данных,
 а не сбоем.
 
-Архив берётся из `data.binance.vision/data/futures/um/daily/trades`.
-Это поток отдельных USD-M Futures-сделок. Поле `is_buyer_maker` сохраняется
-без изменения.
+Архив берётся из `data.binance.vision/data/spot/daily/trades`.
+Это поток отдельных Spot-сделок. Поле `is_buyer_maker` сохраняется без
+изменения. Служебное поле Spot-архива `is_best_match` читается, но не попадает
+в Parquet, поэтому схема данных остаётся прежней. Префикс `raw/spot` отделяет
+новые данные от ранее загруженных Futures-партиций. Временные метки Spot в
+микросекундах приводятся к миллисекундам для совместимости со свечным пайплайном.

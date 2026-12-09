@@ -1,5 +1,9 @@
 import argparse
 import datetime as dt
+import json
+from collections import Counter
+from pathlib import Path
+from uuid import uuid4
 
 from dotenv import load_dotenv
 
@@ -12,9 +16,10 @@ from s3_writer import YandexObjectStorageWriter
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Download individual Binance Futures trades to Yandex Object Storage"
+        description="Download individual Binance Spot trades to Yandex Object Storage"
     )
     parser.add_argument("--config", required=True)
+    parser.add_argument("--quality-report", type=Path, help="New JSON report file for download mode")
     return parser.parse_args()
 
 
@@ -24,7 +29,8 @@ def parse_date(value: str | dt.date) -> dt.date:
 
 def main() -> None:
     load_dotenv()
-    config = load_config(parse_args().config)
+    args = parse_args()
+    config = load_config(args.config)
     mode = config.get("mode", "download")
     if mode == "candles":
         from candles import build_candles
@@ -58,7 +64,7 @@ def main() -> None:
 
     client = BinanceTradesClient(
         base_root=download.get(
-            "base_root", "https://data.binance.vision/data/futures/um/daily"
+            "base_root", "https://data.binance.vision/data/spot/daily"
         ),
         timeout=tuple(download.get("timeout", [10, 60])),
         max_retries=int(download.get("retries", 3)),
@@ -71,15 +77,41 @@ def main() -> None:
     )
     pipeline = TradesPipeline(client, TradesNormalizer(), writer)
 
-    for symbol in config["symbols"]:
-        pipeline.run_range(
-            symbol=str(symbol).upper(),
-            start_date=parse_date(config["date_range"]["start"]),
-            end_date=parse_date(config["date_range"]["end"]),
-            shard_id=int(sharding.get("shard_id", 0)),
-            shard_total=int(sharding.get("shard_total", 1)),
-            workers=download.get("workers", 1),
-        )
+    start = parse_date(config["date_range"]["start"])
+    end = parse_date(config["date_range"]["end"])
+    shard_id = int(sharding.get("shard_id", 0))
+    shard_total = int(sharding.get("shard_total", 1))
+    report_path = args.quality_report or Path(f"quality-report-{uuid4().hex}.json")
+    rows = []
+    failures = []
+    with report_path.open("x", encoding="utf-8") as report_file:
+        try:
+            for symbol in config["symbols"]:
+                try:
+                    pipeline.run_range(
+                        str(symbol).upper(), start, end, shard_id, shard_total,
+                        workers=download.get("workers", 1), quality_rows=rows,
+                    )
+                except RuntimeError as error:
+                    failures.append(str(error))
+        finally:
+            summary = dict(Counter(row["status"] for row in rows))
+            summary["days_with_quality_findings"] = sum(
+                any(row.get(field, 0) for field in (
+                    "removed_rows", "missing_trade_ids", "out_of_day_rows",
+                    "trade_ids_between_days",
+                ))
+                for row in rows
+            )
+            json.dump({
+                "start": start.isoformat(), "end": end.isoformat(),
+                "shard_id": shard_id, "shard_total": shard_total,
+                "summary": summary, "days": rows,
+            }, report_file, ensure_ascii=False, indent=2)
+            report_file.write("\n")
+    print(f"Quality report: {report_path.resolve()} {summary}")
+    if failures:
+        raise RuntimeError("\n".join(failures))
 
 
 if __name__ == "__main__":

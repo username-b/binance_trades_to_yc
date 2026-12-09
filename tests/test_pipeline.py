@@ -16,7 +16,9 @@ class ParallelDownloadTests(unittest.TestCase):
         self.client = Mock()
         self.client.build_url.side_effect = lambda symbol, day: day
         self.client.download_zip.return_value = b"zip"
-        self.client.unzip_to_frame.return_value = pd.DataFrame({"trade_id": [1]})
+        self.client.unzip_to_frame.return_value = pd.DataFrame({
+            "trade_id": [1, 4], "time": [1577836800000, 1577836800001],
+        })
         self.normalizer = Mock()
         self.normalizer.normalize.side_effect = lambda frame: frame
         self.writer = Mock(overwrite=False)
@@ -43,6 +45,17 @@ class ParallelDownloadTests(unittest.TestCase):
         self.pipeline.run_range("BTCUSDT", START, START)
         self.client.download_zip.assert_not_called()
         self.writer.write.assert_not_called()
+
+    def test_report_distinguishes_trade_id_gaps_and_missing_archives(self):
+        self.client.download_zip.side_effect = [b"zip", None]
+        rows = []
+        self.pipeline.run_range("BTCUSDT", START, START + dt.timedelta(days=1),
+                                quality_rows=rows)
+        self.assertEqual(rows[0]["status"], "uploaded")
+        self.assertEqual(rows[0]["id_gap_count"], 1)
+        self.assertEqual(rows[0]["missing_trade_ids"], 2)
+        self.assertEqual(rows[0]["out_of_day_rows"], 0)
+        self.assertEqual(rows[1]["status"], "missing_archive")
 
     def test_failure_does_not_prevent_other_worker_from_writing(self):
         self.writer.overwrite = True

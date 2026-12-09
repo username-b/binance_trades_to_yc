@@ -35,6 +35,10 @@ class TradesNormalizer:
         result = result.dropna(subset=self.COLUMNS)
         result["trade_id"] = result["trade_id"].astype("int64")
         result["time"] = result["time"].astype("int64")
+        # Recent Binance Spot archives use microseconds, while the existing
+        # parquet/candles contract stores Unix time in milliseconds.
+        microseconds = result["time"].abs() >= 1_000_000_000_000_000
+        result.loc[microseconds, "time"] = result.loc[microseconds, "time"] // 1_000
         result["price"] = result["price"].astype("float64")
         result["qty"] = result["qty"].astype("float64")
         result["quote_qty"] = result["quote_qty"].astype("float64")

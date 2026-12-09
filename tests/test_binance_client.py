@@ -14,6 +14,27 @@ def archive(csv):
 
 
 class BinanceTradesClientTests(unittest.TestCase):
+    def test_builds_spot_archive_url(self):
+        client = BinanceTradesClient("https://data.binance.vision/data/spot/daily/")
+        self.assertEqual(
+            client.build_url("BTCUSDT", "2020-12-22"),
+            "https://data.binance.vision/data/spot/daily/trades/BTCUSDT/BTCUSDT-trades-2020-12-22.zip",
+        )
+
+    def test_reads_spot_row_and_ignores_is_best_match(self):
+        header = "id,price,qty,quote_qty,time,is_buyer_maker,is_best_match\n"
+        body = "330974515,22736.05,0.017,386.51,1608595200211,false,true\n"
+        frame = BinanceTradesClient.unzip_to_frame(archive(header + body))
+        result = TradesNormalizer().normalize(frame)
+        self.assertEqual(result.trade_id.tolist(), [330974515])
+        self.assertEqual(result.is_buyer_maker.tolist(), [False])
+
+    def test_reads_headerless_spot_row(self):
+        body = "330974515,22736.05,0.017,386.51,1608595200211,false,true\n"
+        frame = BinanceTradesClient.unzip_to_frame(archive(body))
+        self.assertEqual(frame.columns.tolist(), BinanceTradesClient.SPOT_COLUMNS)
+        self.assertEqual(TradesNormalizer().normalize(frame).trade_id.tolist(), [330974515])
+
     def test_preserves_first_trade_with_or_without_header(self):
         body = "330974515,22736.05,0.017,386.51,1608595200211,false\n"
         for header in ("", "id,price,qty,quote_qty,time,is_buyer_maker\n",

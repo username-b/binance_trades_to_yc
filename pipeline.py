@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from time import perf_counter
 
+import numpy as np
+
 from binance_client import BinanceTradesClient
 from normalizer import TradesNormalizer
 from s3_writer import YandexObjectStorageWriter
@@ -19,8 +21,9 @@ class TradesPipeline:
         self.normalizer = normalizer
         self.writer = writer
 
-    def _process_day(self, symbol: str, date: dt.date) -> str | None:
+    def _process_day(self, symbol: str, date: dt.date) -> dict:
         day = date.isoformat()
+        report = {"symbol": symbol, "date": day}
         stage = "check S3"
         started = perf_counter()
         try:
@@ -28,7 +31,7 @@ class TradesPipeline:
                 key = self.writer.build_key(symbol, day)
                 if self.writer.exists(key):
                     print(f"Skip exists: s3://{self.writer.bucket}/{key}")
-                    return None
+                    return {**report, "status": "skipped_existing"}
 
             stage = "download"
             download_start = perf_counter()
@@ -36,7 +39,7 @@ class TradesPipeline:
             download_seconds = perf_counter() - download_start
             if content is None:
                 print(f"No data: {symbol} {day} (download={download_seconds:.2f}s)")
-                return None
+                return {**report, "status": "missing_archive"}
 
             stage = "parse and normalize"
             process_start = perf_counter()
@@ -45,8 +48,26 @@ class TradesPipeline:
             del content
             if frame.empty:
                 print(f"No data: {symbol} {day} (empty CSV)")
-                return None
+                return {**report, "status": "empty_archive", "source_rows": 0}
+            report["source_rows"] = len(frame)
             frame = self.normalizer.normalize(frame)
+            stage = "quality check"
+            report["normalized_rows"] = len(frame)
+            report["removed_rows"] = report["source_rows"] - len(frame)
+            if frame.empty:
+                raise ValueError("No valid trades after normalization")
+            ids = np.sort(frame["trade_id"].to_numpy())
+            gaps = np.diff(ids) - 1
+            positive_gaps = gaps[gaps > 0]
+            start_ms = (date - dt.date(1970, 1, 1)).days * 86_400_000
+            times = frame["time"].to_numpy()
+            report.update(
+                min_trade_id=int(ids[0]),
+                max_trade_id=int(ids[-1]),
+                id_gap_count=len(positive_gaps),
+                missing_trade_ids=int(positive_gaps.sum()),
+                out_of_day_rows=int(((times < start_ms) | (times >= start_ms + 86_400_000)).sum()),
+            )
             process_seconds = perf_counter() - process_start
 
             stage = "compress and upload"
@@ -60,8 +81,8 @@ class TradesPipeline:
             )
         except Exception as error:
             print(f"ERROR {symbol} {day} [{stage}, {perf_counter() - started:.2f}s]: {error}")
-            return day
-        return None
+            return {**report, "status": "error", "stage": stage, "error": str(error)}
+        return {**report, "status": "uploaded" if written else "skipped_after_check"}
 
     def run_range(
         self,
@@ -71,6 +92,8 @@ class TradesPipeline:
         shard_id: int = 0,
         shard_total: int = 1,
         workers: int = 1,
+        *,
+        quality_rows: list[dict] | None = None,
     ) -> None:
         if end_date < start_date:
             raise ValueError("date_range.end must not be earlier than date_range.start")
@@ -85,11 +108,23 @@ class TradesPipeline:
         print(f"{symbol}: shard {shard_id}/{shard_total}, {len(dates)} days, workers={workers}")
         process_day = partial(self._process_day, symbol)
         if workers == 1 or len(dates) < 2:
-            failures = [day for day in map(process_day, dates) if day is not None]
+            results = list(map(process_day, dates))
         else:
             with ThreadPoolExecutor(max_workers=min(workers, len(dates))) as executor:
-                failures = [day for day in executor.map(process_day, dates) if day is not None]
+                results = list(executor.map(process_day, dates))
 
+        for previous, current in zip(results, results[1:]):
+            if (
+                "max_trade_id" in previous and "min_trade_id" in current
+                and dt.date.fromisoformat(current["date"]) - dt.date.fromisoformat(previous["date"])
+                == dt.timedelta(days=1)
+            ):
+                current["trade_ids_between_days"] = (
+                    current["min_trade_id"] - previous["max_trade_id"] - 1
+                )
+        if quality_rows is not None:
+            quality_rows.extend(results)
+        failures = [row["date"] for row in results if row["status"] == "error"]
         if failures:
             failed_dates = ", ".join(failures)
             raise RuntimeError(

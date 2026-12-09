@@ -1,0 +1,25 @@
+{
+  "start": "2026-11-14",
+  "end": "2026-11-14",
+  "shard_id": 0,
+  "shard_total": 1,
+  "summary": {
+    "uploaded": 1,
+    "days_with_quality_findings": 0
+  },
+  "days": [
+    {
+      "symbol": "BTCUSDT",
+      "date": "2026-11-14",
+      "source_rows": 7483028,
+      "normalized_rows": 7483028,
+      "removed_rows": 0,
+      "min_trade_id": 6851195302,
+      "max_trade_id": 6858678329,
+      "id_gap_count": 0,
+      "missing_trade_ids": 0,
+      "out_of_day_rows": 0,
+      "status": "uploaded"
+    }
+  ]
+}

@@ -11,9 +11,12 @@ from normalizer import TradesNormalizer
 
 
 class BinanceTradesClient:
-    """Download individual USD-M Futures trades from Binance Vision."""
+    """Download individual Spot trades from Binance Vision."""
 
     SOURCE = "trades"
+    SPOT_COLUMNS = [
+        "id", "price", "qty", "quote_qty", "time", "is_buyer_maker", "is_best_match"
+    ]
 
     def __init__(
         self,
@@ -55,20 +58,34 @@ class BinanceTradesClient:
             if len(csv_names) != 1:
                 raise ValueError(f"Expected one CSV in archive, found {len(csv_names)}")
             name = csv_names[0]
-            columns = TradesNormalizer.BINANCE_COLUMNS
             with archive.open(name) as stream:
                 first_line = next(
                     (line for raw in stream if (line := raw.decode("utf-8-sig")).strip()),
                     None,
                 )
             if first_line is None:
-                return pd.DataFrame(columns=columns)
+                return pd.DataFrame(columns=BinanceTradesClient.SPOT_COLUMNS)
 
             first_row = next(csv.reader([first_line]))
-            has_header = [field.strip().lower() for field in first_row] == columns
+            width = len(first_row)
+            if width not in (
+                len(TradesNormalizer.BINANCE_COLUMNS),
+                len(BinanceTradesClient.SPOT_COLUMNS),
+            ):
+                raise ValueError(
+                    f"Expected 6 or 7 columns in Binance trades CSV, found {width}: {name}"
+                )
+            columns = (
+                BinanceTradesClient.SPOT_COLUMNS
+                if width == len(BinanceTradesClient.SPOT_COLUMNS)
+                else TradesNormalizer.BINANCE_COLUMNS
+            )
+            normalized_first_row = [
+                field.strip().lower().replace(" ", "_") for field in first_row
+            ]
+            has_header = normalized_first_row == columns
             if not has_header and (
-                len(first_row) != len(columns) or not first_row[0].strip().isascii()
-                or not first_row[0].strip().isdecimal()
+                not first_row[0].strip().isascii() or not first_row[0].strip().isdecimal()
             ):
                 raise ValueError(f"Unrecognized Binance trades CSV header or first row: {name}")
 
