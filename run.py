@@ -32,6 +32,31 @@ def main() -> None:
     args = parse_args()
     config = load_config(args.config)
     mode = config.get("mode", "download")
+    if mode == "aggregate":
+        from timeframe_candles import TIMEFRAMES, build_timeframes
+
+        storage = config["storage"]
+        options = config.get("aggregate", {})
+        bucket = options.get("bucket", storage["bucket"])
+        prefix = options.get("prefix", "derived/spot")
+        source = YandexObjectStorageWriter(bucket, prefix, dataset="candles_1m")
+        destinations = {
+            name: YandexObjectStorageWriter(
+                bucket, prefix, bool(options.get("overwrite", False)),
+                dataset=f"candles_{name}",
+            )
+            for name in TIMEFRAMES
+        }
+        start = parse_date(config["date_range"]["start"])
+        end = parse_date(config["date_range"]["end"])
+        if start > end:
+            raise ValueError("date_range.end must not be earlier than date_range.start")
+        for symbol in config["symbols"]:
+            build_timeframes(
+                source, destinations, str(symbol).upper(), start, end,
+                allow_missing_days=bool(options.get("allow_missing_days", False)),
+            )
+        return
     if mode == "candles":
         from candles import build_candles
 
@@ -72,7 +97,7 @@ def main() -> None:
             raise RuntimeError("\n".join(failures))
         return
     if mode != "download":
-        raise ValueError("mode must be download or candles")
+        raise ValueError("mode must be download, candles or aggregate")
     download = config.get("download", {})
     storage = config["storage"]
     sharding = config.get("sharding", {})

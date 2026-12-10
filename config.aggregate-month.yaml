@@ -1,0 +1,16 @@
+mode: aggregate
+
+symbols:
+  - BTCUSDT
+
+date_range:
+  start: 2026-10-01
+  end: 2026-10-31
+
+storage:
+  bucket: binance-data-downloader
+
+aggregate:
+  prefix: derived/spot
+  overwrite: false
+  allow_missing_days: false
