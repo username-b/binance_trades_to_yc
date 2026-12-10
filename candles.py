@@ -1,5 +1,6 @@
 import datetime as dt
 import tempfile
+from collections import namedtuple
 
 import numpy as np
 import pandas as pd
@@ -11,6 +12,7 @@ from normalizer import TradesNormalizer
 MINUTE_MS = 60_000
 DAY_MS = 86_400_000
 INPUT = ["timestamp", *TradesNormalizer.COLUMNS]
+Trade = namedtuple("Trade", INPUT)
 AGGREGATIONS = {
     "open": ("price", "first"),
     "high": ("price", "max"),
@@ -41,6 +43,8 @@ class CandleAggregator:
         minutes = pd.Index(range(start, start + DAY_MS, MINUTE_MS), name="minute")
         daily = None
         totals = np.zeros(3)
+        quality = dict(duplicate_rows=0, id_gaps=0, missing_ids=0, max_trade_interval_ms=0)
+        self.quality = quality
 
         for batch in batches:
             frame = batch.to_pandas()
@@ -60,23 +64,31 @@ class CandleAggregator:
             if not np.isclose(quote, price * qty, rtol=1e-8, atol=1e-8).all():
                 raise ValueError("quote_qty does not match price * qty")
 
-            frame = frame.drop_duplicates(subset=INPUT)
-            if self.previous is not None and tuple(frame.iloc[0][INPUT]) == self.previous:
-                frame = frame.iloc[1:]
+            duplicate = frame[INPUT].eq(frame[INPUT].shift()).all(axis=1)
+            if self.previous is not None and Trade(*frame.iloc[0][INPUT]) == self.previous:
+                duplicate.iloc[0] = True
+            quality["duplicate_rows"] += int(duplicate.sum())
+            frame = frame.loc[~duplicate]
             if frame.empty:
                 continue
             ids = frame.trade_id.to_numpy()
             times = frame.time.to_numpy()
             if ((ids[1:] <= ids[:-1]).any() or (times[1:] < times[:-1]).any()
                     or (self.previous is not None
-                        and (ids[0] <= self.previous[1] or times[0] < self.previous[5]))):
+                        and (ids[0] <= self.previous.trade_id or times[0] < self.previous.time))):
                 raise ValueError("Trade IDs must increase and time must not decrease; check order or conflicting duplicates")
 
+            id_steps = np.diff(ids, prepend=self.previous.trade_id if self.previous else ids[0])
+            gaps = id_steps[id_steps > 1]
+            quality["id_gaps"] += len(gaps)
+            quality["missing_ids"] += int((gaps - 1).sum())
+            intervals = np.diff(times, prepend=self.previous.time if self.previous else times[0])
+            quality["max_trade_interval_ms"] = max(quality["max_trade_interval_ms"], int(intervals.max()))
             price = frame.price.to_numpy()
             minute = times // MINUTE_MS * MINUTE_MS
-            previous_price = np.r_[self.previous[2] if self.previous else price[0], price[:-1]]
+            previous_price = np.r_[self.previous.price if self.previous else price[0], price[:-1]]
             previous_minute = np.r_[
-                self.previous[5] // MINUTE_MS * MINUTE_MS if self.previous else -1, minute[:-1]
+                self.previous.time // MINUTE_MS * MINUTE_MS if self.previous else -1, minute[:-1]
             ]
             same_minute = minute == previous_minute
             partial = frame.assign(
@@ -89,7 +101,7 @@ class CandleAggregator:
                 change=same_minute & (price != previous_price),
             ).groupby("minute").agg(**AGGREGATIONS)
             totals += [len(frame), frame.qty.sum(), frame.quote_qty.sum()]
-            self.previous = tuple(frame.iloc[-1][INPUT])
+            self.previous = Trade(*frame.iloc[-1][INPUT])
             if daily is None:
                 daily = partial
             else:
@@ -137,19 +149,24 @@ class CandleAggregator:
             raise ValueError("Candle validation failed")
 
 
-def build_candles(source, destination, symbol, start, end, *, batch_size, allow_missing_days):
+def build_candles(source, destination, symbol, start, end, *, batch_size, allow_missing_days,
+                  quality_rows=None):
     aggregator = CandleAggregator()
     failures = []
     for offset in range((end - start).days + 1):
         day = start + dt.timedelta(days=offset)
         key = source.build_key(symbol, day.isoformat())
         previous = aggregator.previous
+        report = {"symbol": symbol, "date": day.isoformat()}
+        aggregator.quality = {}
         try:
             if not source.exists(key):
+                report["missing_source"] = True
                 if not allow_missing_days:
                     raise FileNotFoundError(f"Missing raw partition: {key}")
-                print(f"No raw partition, writing empty minutes: {key}")
-                frame = aggregator.aggregate_day(day, ())
+                print(f"No raw partition, skipping: {key}")
+                report["status"] = "missing_source"
+                continue
             else:
                 with tempfile.TemporaryFile() as stream:
                     source.s3.download_fileobj(source.bucket, key, stream)
@@ -158,10 +175,16 @@ def build_candles(source, destination, symbol, start, end, *, batch_size, allow_
                     frame = aggregator.aggregate_day(day, parquet.iter_batches(
                         batch_size=batch_size, columns=INPUT
                     ))
-            destination.write(frame, symbol, day.isoformat())
+            written = destination.write(frame, symbol, day.isoformat())
+            report["status"] = "written" if written else "skipped_existing"
+            report["trade_count"] = int(frame.trade_count.sum())
         except Exception as exc:
             aggregator.previous = previous
             failures.append(day.isoformat())
+            report.update(status="error", error=str(exc))
             print(f"ERROR {symbol} {day}: {exc}")
+        finally:
+            if quality_rows is not None:
+                quality_rows.append({**report, **aggregator.quality})
     if failures:
         raise RuntimeError(f"{symbol}: candle build failed for {', '.join(failures)}")

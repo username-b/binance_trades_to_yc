@@ -49,12 +49,27 @@ def main() -> None:
         batch_size = int(options.get("batch_size", 250_000))
         if start > end or batch_size < 1:
             raise ValueError("Check date_range and candles.batch_size")
-        for symbol in config["symbols"]:
-            build_candles(
-                source, destination, str(symbol).upper(), start, end,
-                batch_size=batch_size,
-                allow_missing_days=bool(options.get("allow_missing_days", False)),
-            )
+        quality_rows = []
+        failures = []
+        report_path = args.quality_report or Path(f"candles-quality-{uuid4().hex}.json")
+        with report_path.open("x", encoding="utf-8") as report_file:
+            try:
+                for symbol in config["symbols"]:
+                    try:
+                        build_candles(
+                            source, destination, str(symbol).upper(), start, end,
+                            batch_size=batch_size,
+                            allow_missing_days=bool(options.get("allow_missing_days", False)),
+                            quality_rows=quality_rows,
+                        )
+                    except RuntimeError as error:
+                        failures.append(str(error))
+            finally:
+                json.dump({"start": start.isoformat(), "end": end.isoformat(),
+                           "days": quality_rows}, report_file, ensure_ascii=False, indent=2)
+        print(f"Candle quality report: {report_path.resolve()}")
+        if failures:
+            raise RuntimeError("\n".join(failures))
         return
     if mode != "download":
         raise ValueError("mode must be download or candles")
@@ -100,7 +115,7 @@ def main() -> None:
             summary["days_with_quality_findings"] = sum(
                 any(row.get(field, 0) for field in (
                     "removed_rows", "missing_trade_ids", "out_of_day_rows",
-                    "trade_ids_between_days",
+                    "trade_ids_between_days", "out_of_order_transitions", "conflicting_trade_ids",
                 ))
                 for row in rows
             )

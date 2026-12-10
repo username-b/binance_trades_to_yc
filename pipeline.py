@@ -50,7 +50,7 @@ class TradesPipeline:
                 print(f"No data: {symbol} {day} (empty CSV)")
                 return {**report, "status": "empty_archive", "source_rows": 0}
             report["source_rows"] = len(frame)
-            frame = self.normalizer.normalize(frame)
+            frame = self.normalizer.normalize(frame, quality=report)
             stage = "quality check"
             report["normalized_rows"] = len(frame)
             report["removed_rows"] = report["source_rows"] - len(frame)

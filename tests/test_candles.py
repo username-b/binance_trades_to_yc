@@ -31,10 +31,13 @@ def trades():
 class CandleTests(unittest.TestCase):
     def test_all_fields_and_batch_boundary(self):
         frame = trades().iloc[[0, 1, 1, 2, 3]]
-        result = CandleAggregator().aggregate_day(
+        aggregator = CandleAggregator()
+        result = aggregator.aggregate_day(
             DAY, pa.Table.from_pandas(frame, preserve_index=False).to_batches(max_chunksize=2)
         )
         self.assertEqual(result.shape, (1440, 17))
+        self.assertEqual(aggregator.quality, dict(duplicate_rows=1, id_gaps=1,
+                                                  missing_ids=1, max_trade_interval_ms=59_999))
         first = result.iloc[0].to_dict()
         self.assertAlmostEqual(first.pop("rv_trade"), math.log(2) ** 2)
         self.assertEqual(first, dict(
@@ -66,6 +69,15 @@ class CandleTests(unittest.TestCase):
         pd.testing.assert_frame_equal(first[0], second[0])
         schema = pa.Table.from_pandas(first[0]).schema
         self.assertEqual(schema.field("minute").type, pa.timestamp("ms", "UTC"))
+
+    def test_allowed_missing_source_is_reported_without_writing(self):
+        source, destination = Mock(), Mock()
+        source.exists.return_value = False
+        rows = []
+        build_candles(source, destination, "BTCUSDT", DAY, DAY,
+                      batch_size=2, allow_missing_days=True, quality_rows=rows)
+        self.assertEqual(rows[0]["status"], "missing_source")
+        destination.write.assert_not_called()
 
     def test_rejects_bad_input(self):
         for column, value, message in [

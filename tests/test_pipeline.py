@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pandas as pd
 
 from pipeline import TradesPipeline
+from normalizer import TradesNormalizer
 
 
 START = dt.date(2020, 1, 1)
@@ -20,12 +21,27 @@ class ParallelDownloadTests(unittest.TestCase):
             "trade_id": [1, 4], "time": [1577836800000, 1577836800001],
         })
         self.normalizer = Mock()
-        self.normalizer.normalize.side_effect = lambda frame: frame
+        self.normalizer.normalize.side_effect = lambda frame, **kwargs: frame
         self.writer = Mock(overwrite=False)
         self.writer.build_key.side_effect = lambda symbol, day: day
         self.writer.exists.return_value = False
         self.writer.write.return_value = True
         self.pipeline = TradesPipeline(self.client, self.normalizer, self.writer)
+
+    def test_conflicting_spot_ids_block_write_and_are_reported(self):
+        row = [1, 2, 1, 2, 1_735_689_600_123_456, True]
+        self.client.unzip_to_frame.return_value = pd.DataFrame([
+            row, row, [*row[:4], row[4] + 1, True], [2, "bad", 1, 2, row[4], True],
+        ])
+        self.pipeline.normalizer = TradesNormalizer()
+        rows = []
+        with self.assertRaisesRegex(RuntimeError, START.isoformat()):
+            self.pipeline.run_range("BTCUSDT", START, START, quality_rows=rows)
+        self.writer.write.assert_not_called()
+        self.assertEqual(rows[0]["status"], "error")
+        self.assertEqual(rows[0]["invalid_rows"], 1)
+        self.assertEqual(rows[0]["duplicate_rows"], 1)
+        self.assertEqual(rows[0]["conflicting_trade_ids"], 1)
 
     def test_two_workers_overlap_on_distinct_shard_dates(self):
         barrier = threading.Barrier(2, timeout=5)
