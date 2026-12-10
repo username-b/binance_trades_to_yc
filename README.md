@@ -37,11 +37,12 @@ docker run --rm --env-file .env binance-trades-to-yc
 ```
 
 Для отдельной конфигурации можно смонтировать YAML в `/app/config.yaml`.
-Контейнер читает сырые сделки из `storage.bucket` и `storage.prefix`.
+Контейнер читает спотовые сделки из `storage.bucket` и `storage.prefix`
+(по умолчанию `raw/spot`).
 По умолчанию результат записывается в тот же бакет, по одному файлу на день:
 
 ```text
-derived/candles_1m/symbol=BTCUSDT/date=2026-11-13/data.parquet
+derived/spot/candles_1m/symbol=BTCUSDT/date=2026-11-13/data.parquet
 ```
 
 `candles.bucket` и `candles.prefix` меняют место записи.

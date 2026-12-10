@@ -1,7 +1,7 @@
 mode: download
 
 candles:
-  prefix: derived
+  prefix: derived/spot
   overwrite: false
   batch_size: 250000
   allow_missing_days: false

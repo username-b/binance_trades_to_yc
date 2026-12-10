@@ -37,10 +37,10 @@ def main() -> None:
 
         storage = config["storage"]
         options = config.get("candles", {})
-        source = YandexObjectStorageWriter(storage["bucket"], storage.get("prefix", "raw"))
+        source = YandexObjectStorageWriter(storage["bucket"], storage.get("prefix", "raw/spot"))
         destination = YandexObjectStorageWriter(
             options.get("bucket", storage["bucket"]),
-            options.get("prefix", "derived"),
+            options.get("prefix", "derived/spot"),
             bool(options.get("overwrite", False)),
             dataset="candles_1m",
         )
@@ -72,7 +72,7 @@ def main() -> None:
     )
     writer = YandexObjectStorageWriter(
         bucket=storage["bucket"],
-        prefix=storage.get("prefix", "raw"),
+        prefix=storage.get("prefix", "raw/spot"),
         overwrite=bool(storage.get("overwrite", False)),
     )
     pipeline = TradesPipeline(client, TradesNormalizer(), writer)
