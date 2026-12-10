@@ -1,6 +1,5 @@
 import datetime as dt
 import tempfile
-from collections.abc import Iterable
 
 import numpy as np
 import pandas as pd
@@ -16,6 +15,13 @@ TIMEFRAMES = {
     "1d": "1D",
     "1w": "1W-MON",
 }
+
+
+def read_partition(storage, key):
+    with tempfile.TemporaryFile() as stream:
+        storage.s3.download_fileobj(storage.bucket, key, stream)
+        stream.seek(0)
+        return pq.read_table(stream).to_pandas()
 
 VALUE_COLUMNS = [
     "open", "high", "low", "close", "first_trade_time", "last_trade_time",
@@ -92,7 +98,15 @@ class StreamingTimeframeAggregator:
 
     def __init__(self, frequency: str):
         self.frequency = frequency
+        duration = pd.Timedelta(days=7) if frequency == "1W-MON" else pd.Timedelta(frequency)
+        self.expected_minutes = duration // pd.Timedelta(minutes=1)
         self._carry = None
+
+    def skip_missing_day(self) -> None:
+        # Any pending interval touching the missing day cannot be completed.
+        # Keep a complete pending interval until the next feed or final flush.
+        if self._carry is not None and len(self._carry) < self.expected_minutes:
+            self._carry = None
 
     def feed(self, frame: pd.DataFrame, *, final: bool = False) -> pd.DataFrame:
         if self._carry is None:
@@ -101,18 +115,26 @@ class StreamingTimeframeAggregator:
             combined = self._carry
         else:
             combined = pd.concat([self._carry, frame], ignore_index=True)
+        combined = combined.reset_index(drop=True)
         if combined.empty:
             if final:
                 self._carry = None
             return combined[["minute", *VALUE_COLUMNS]].copy()
-        labels = interval_starts(combined.minute, self.frequency)
+        minutes = combined.minute
+        if (not minutes.is_monotonic_increasing or minutes.duplicated().any()
+                or not minutes.eq(minutes.dt.floor("min")).all()):
+            raise ValueError("Minute candles must be unique, sorted and minute-aligned")
+        labels = interval_starts(minutes, self.frequency)
         if final:
             ready, self._carry = combined, None
         else:
             last = labels.iloc[-1]
             ready = combined.loc[labels.ne(last)]
             self._carry = combined.loc[labels.eq(last)].copy()
-        return aggregate_minutes(ready, self.frequency)
+        ready_labels = labels.loc[ready.index]
+        counts = ready_labels.value_counts()
+        complete = ready_labels.map(counts).eq(self.expected_minutes)
+        return aggregate_minutes(ready.loc[complete], self.frequency)
 
 
 class MonthlyPartitionSink:
@@ -133,7 +155,15 @@ class MonthlyPartitionSink:
 
     def flush(self) -> None:
         if self.frames:
-            self.writer.write(pd.concat(self.frames, ignore_index=True), self.symbol, self.partition)
+            frame = pd.concat(self.frames, ignore_index=True)
+            if not self.writer.write(frame, self.symbol, self.partition):
+                key = self.writer.build_key(self.symbol, self.partition)
+                existing = read_partition(self.writer, key)
+                if not frame.equals(existing):
+                    raise ValueError(
+                        f"Existing output differs: {key}. Rebuild with the intended "
+                        "full partition coverage and aggregate.overwrite: true."
+                    )
         self.frames = []
         self.partition = None
 
@@ -151,12 +181,13 @@ def build_timeframes(source, destinations: dict, symbol: str, start: dt.date, en
             if not source.exists(key):
                 if allow_missing_days:
                     print(f"No minute partition, skipping: {key}")
+                    for aggregator in aggregators.values():
+                        aggregator.skip_missing_day()
                     continue
                 raise FileNotFoundError(f"Missing minute partition: {key}")
-            with tempfile.TemporaryFile() as stream:
-                source.s3.download_fileobj(source.bucket, key, stream)
-                stream.seek(0)
-                frame = pq.read_table(stream).to_pandas()
+            frame = read_partition(source, key)
+            if not frame.minute.dt.date.eq(day).all():
+                raise ValueError(f"Minute outside UTC partition {day}")
             for name, aggregator in aggregators.items():
                 sinks[name].add(aggregator.feed(frame))
         except Exception as exc:

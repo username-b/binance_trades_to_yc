@@ -25,7 +25,6 @@ def minute_frame(start="2026-11-02", periods=10):
     minute = pd.date_range(start, periods=periods, freq="min", tz="UTC").astype(
         "datetime64[ms, UTC]"
     )
-    active = np.ones(periods, dtype=bool)
     frame = pd.DataFrame({
         "minute": minute,
         "open": np.arange(1, periods + 1, dtype=float),
@@ -94,7 +93,7 @@ class TimeframeAggregationTests(unittest.TestCase):
         ])
 
     def test_chunked_equals_whole_across_file_boundary(self):
-        frame = minute_frame("2026-11-01 23:57", 10)
+        frame = minute_frame("2026-11-01 23:55", 10)
         whole = aggregate_minutes(frame, "5min")
         aggregator = StreamingTimeframeAggregator("5min")
         parts = [aggregator.feed(frame.iloc[:3]), aggregator.feed(frame.iloc[3:7]),
@@ -103,6 +102,26 @@ class TimeframeAggregationTests(unittest.TestCase):
         chunked = pd.concat(parts, ignore_index=True)
         pd.testing.assert_frame_equal(whole, chunked)
         self.assertEqual(chunked.trade_count.sum(), 10)
+
+    def test_week_edges_gap_and_chunking(self):
+        frame = minute_frame("2026-11-01 23:59", 2 * 10080 + 2)
+        expected = aggregate_minutes(frame.iloc[1:-1], "1W-MON")
+        for size in (1440, 10081, len(frame)):
+            aggregator = StreamingTimeframeAggregator("1W-MON")
+            parts = [aggregator.feed(frame.iloc[i:i + size])
+                     for i in range(0, len(frame), size)]
+            parts.append(aggregator.feed(frame.iloc[:0], final=True))
+            result = pd.concat(parts, ignore_index=True)
+            pd.testing.assert_frame_equal(result, expected)
+            self.assertEqual(len(result.columns), 17)
+            self.assertEqual(pa.Table.from_pandas(result).schema.types,
+                             pa.Table.from_pandas(frame).schema.types)
+
+        aggregator = StreamingTimeframeAggregator("1W-MON")
+        self.assertTrue(aggregator.feed(frame.iloc[:1441]).empty)
+        aggregator.skip_missing_day()
+        result = aggregator.feed(frame.iloc[2881:], final=True)
+        pd.testing.assert_frame_equal(result, expected.iloc[1:].reset_index(drop=True))
 
     def test_build_reads_daily_files_and_writes_month_partitions(self):
         first = minute_frame("2026-10-31 23:55", 5)
@@ -120,6 +139,46 @@ class TimeframeAggregationTests(unittest.TestCase):
         writes = destinations["5m"].write.call_args_list
         self.assertEqual([call.args[2] for call in writes], ["2026-10", "2026-11"])
         self.assertEqual(sum(call.args[0].trade_count.sum() for call in writes), 10)
+
+    def test_retry_after_partial_write_and_conflicting_existing_output(self):
+        frame = minute_frame(periods=60)
+        source = Mock(bucket="bucket")
+        source.exists.return_value = True
+        source.s3.download_fileobj.side_effect = lambda bucket, key, stream: pq.write_table(
+            pa.Table.from_pandas(frame, preserve_index=False), stream
+        )
+        destinations = {name: Mock() for name in TIMEFRAMES}
+        first = destinations["5m"]
+        second = destinations["15m"]
+        second.write.side_effect = OSError("upload interrupted")
+        day = dt.date(2026, 11, 2)
+        with self.assertRaisesRegex(OSError, "upload interrupted"):
+            build_timeframes(source, destinations, "BTCUSDT", day, day)
+        saved = first.write.call_args.args[0]
+        first.write.return_value = False
+        first.s3.download_fileobj.side_effect = lambda bucket, key, stream: pq.write_table(
+            pa.Table.from_pandas(saved, preserve_index=False), stream
+        )
+        second.write.side_effect = None
+        build_timeframes(source, destinations, "BTCUSDT", day, day)
+        self.assertEqual(second.write.call_count, 2)
+        saved = saved.iloc[:-1]
+        with self.assertRaisesRegex(ValueError, "Existing output differs"):
+            build_timeframes(source, destinations, "BTCUSDT", day, day)
+
+    def test_missing_partition_skips_week_and_keeps_complete_days(self):
+        source = Mock(bucket="bucket")
+        source.build_key.side_effect = lambda symbol, date: date
+        source.exists.side_effect = lambda key: key != "2026-11-04"
+        source.s3.download_fileobj.side_effect = lambda bucket, key, stream: pq.write_table(
+            pa.Table.from_pandas(minute_frame(key, 1440), preserve_index=False), stream
+        )
+        destinations = {name: Mock() for name in TIMEFRAMES}
+        build_timeframes(source, destinations, "BTCUSDT", dt.date(2026, 11, 2),
+                         dt.date(2026, 11, 8), allow_missing_days=True)
+        destinations["1w"].write.assert_not_called()
+        daily = destinations["1d"].write.call_args.args[0]
+        self.assertEqual(daily.minute.dt.day.tolist(), [2, 3, 5, 6, 7, 8])
 
 
 if __name__ == "__main__":
